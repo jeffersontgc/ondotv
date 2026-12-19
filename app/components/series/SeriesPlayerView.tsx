@@ -43,6 +43,8 @@ export const SeriesPlayerView = ({
   const videoRef = useRef<HTMLVideoElement>(null);
   const pendingResumeTimeRef = useRef<number | null>(null);
   const shouldAutoPlayOnSwitchRef = useRef(true);
+  const lastReportedTimeRef = useRef(-1);
+  const lastReportedBufferedRef = useRef(-1);
 
   const [isDrawerOpen, setIsDrawerOpen] = useState(false);
   const [isPlaying, setIsPlaying] = useState(false);
@@ -52,6 +54,11 @@ export const SeriesPlayerView = ({
   const [bufferedTime, setBufferedTime] = useState(0);
   const [playbackRate, setPlaybackRate] = useState<number>(1);
   const [videoError, setVideoError] = useState<string | null>(null);
+
+  const nextEpisodeUrl =
+    nextChapter !== null
+      ? (series.episodes.find((item) => item.chapter === nextChapter)?.url ?? null)
+      : null;
 
   const {
     qualities,
@@ -63,7 +70,7 @@ export const SeriesPlayerView = ({
     status,
     errorMessage,
     retry,
-  } = useSeriesStream(episode.url);
+  } = useSeriesStream(episode.url, nextEpisodeUrl);
   const { volume, isMuted, setVolume, toggleMute } = useVideoVolume(videoRef);
   const { isFullscreen, toggleFullscreen } = useFullscreen(containerRef);
   const { isVisible, registerActivity } = useIdleVisibility(`${series.slug}:${episode.chapter}:${isPlaying}`);
@@ -163,12 +170,20 @@ export const SeriesPlayerView = ({
     video.playbackRate = playbackRate;
 
     if (pendingResumeTimeRef.current !== null) {
-      video.currentTime = pendingResumeTimeRef.current;
+      const resumeTime = pendingResumeTimeRef.current;
+      video.currentTime = resumeTime;
+      lastReportedTimeRef.current = resumeTime;
+      setCurrentTime(resumeTime);
       pendingResumeTimeRef.current = null;
     }
 
     if (shouldAutoPlayOnSwitchRef.current) {
-      video.play().catch(() => undefined);
+      video.play().catch((err: unknown) => {
+        if (err instanceof DOMException && err.name === "NotAllowedError") {
+          video.muted = true;
+          video.play().catch(() => undefined);
+        }
+      });
     }
     setIsBuffering(false);
     setVideoError(null);
@@ -176,10 +191,19 @@ export const SeriesPlayerView = ({
 
   const handleTimeUpdate = useCallback(() => {
     const video = videoRef.current;
-    if (!video) return;
-    setCurrentTime(video.currentTime);
+    if (!video || pendingResumeTimeRef.current !== null) return;
+
+    if (Math.abs(video.currentTime - lastReportedTimeRef.current) >= 0.5) {
+      lastReportedTimeRef.current = video.currentTime;
+      setCurrentTime(video.currentTime);
+    }
+
     if (video.buffered.length > 0) {
-      setBufferedTime(video.buffered.end(video.buffered.length - 1));
+      const bufferedEnd = video.buffered.end(video.buffered.length - 1);
+      if (Math.abs(bufferedEnd - lastReportedBufferedRef.current) >= 1) {
+        lastReportedBufferedRef.current = bufferedEnd;
+        setBufferedTime(bufferedEnd);
+      }
     }
   }, []);
 
@@ -216,6 +240,7 @@ export const SeriesPlayerView = ({
       <video
         ref={videoRef}
         src={activeQuality?.url}
+        autoPlay
         playsInline
         preload="auto"
         onClick={handleTogglePlay}
@@ -223,6 +248,10 @@ export const SeriesPlayerView = ({
         onLoadedMetadata={handleLoadedMetadata}
         onTimeUpdate={handleTimeUpdate}
         onPlay={() => setIsPlaying(true)}
+        onPlaying={() => {
+          setIsPlaying(true);
+          setIsBuffering(false);
+        }}
         onPause={() => setIsPlaying(false)}
         onWaiting={handleWaiting}
         onCanPlay={() => setIsBuffering(false)}

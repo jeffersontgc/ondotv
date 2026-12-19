@@ -19,6 +19,11 @@ interface StreamState {
   errorMessage: string | null;
 }
 
+interface CachedStreamEntry {
+  qualities: StreamQuality[];
+  expiresAt: number;
+}
+
 interface NetworkInformationLike extends EventTarget {
   effectiveType?: "slow-2g" | "2g" | "3g" | "4g";
   downlink?: number;
@@ -28,6 +33,9 @@ interface NetworkInformationLike extends EventTarget {
 const QUALITY_RANK_HIGH_TO_LOW = ["ultra", "quad", "full", "hd", "sd", "low", "lowest", "mobile"] as const;
 const STALL_WINDOW_MS = 20_000;
 const STALL_THRESHOLD_COUNT = 2;
+const STREAM_CACHE_TTL_MS = 5 * 60 * 1000;
+
+const streamMemoryCache = new Map<string, CachedStreamEntry>();
 
 const getNavigatorConnection = (): NetworkInformationLike | null => {
   if (typeof navigator === "undefined") return null;
@@ -79,7 +87,33 @@ const pickQualityByStability = (
   return sortedQualities[0] ?? null;
 };
 
-export const useSeriesStream = (episodeUrl: string) => {
+const fetchAndCacheStream = async (videoId: string, signal?: AbortSignal): Promise<StreamQuality[]> => {
+  const cached = streamMemoryCache.get(videoId);
+  if (cached && cached.expiresAt > Date.now()) {
+    return cached.qualities;
+  }
+
+  const response = await fetch(`/api/series/stream?videoId=${encodeURIComponent(videoId)}`, {
+    signal,
+  });
+  const data = (await response.json()) as {
+    videos?: StreamQuality[];
+    error?: string;
+  };
+
+  if (!response.ok || !data.videos || data.videos.length === 0) {
+    throw new Error(data.error || "No se pudo cargar el video.");
+  }
+
+  const sorted = sortQualitiesHighToLow(data.videos);
+  streamMemoryCache.set(videoId, {
+    qualities: sorted,
+    expiresAt: Date.now() + STREAM_CACHE_TTL_MS,
+  });
+  return sorted;
+};
+
+export const useSeriesStream = (episodeUrl: string, nextEpisodeUrl?: string | null) => {
   const videoId = extractOkRuVideoId(episodeUrl);
   const [streamState, setStreamState] = useState<StreamState | null>(null);
   const [qualityMode, setQualityMode] = useState<string>(AUTO_QUALITY_VALUE);
@@ -96,19 +130,7 @@ export const useSeriesStream = (episodeUrl: string) => {
 
     const loadStream = async () => {
       try {
-        const response = await fetch(`/api/series/stream?videoId=${encodeURIComponent(videoId)}`, {
-          signal: controller.signal,
-        });
-        const data = (await response.json()) as {
-          videos?: StreamQuality[];
-          error?: string;
-        };
-
-        if (!response.ok || !data.videos || data.videos.length === 0) {
-          throw new Error(data.error || "No se pudo cargar el video.");
-        }
-
-        const sorted = sortQualitiesHighToLow(data.videos);
+        const sorted = await fetchAndCacheStream(videoId, controller.signal);
         const initialStability = getInitialStability();
         const initialPick = pickQualityByStability(sorted, initialStability);
 
@@ -120,6 +142,14 @@ export const useSeriesStream = (episodeUrl: string) => {
           qualities: sorted,
           errorMessage: null,
         });
+
+        // Precarga en segundo plano el siguiente capítulo para reproducción instantánea al avanzar.
+        if (nextEpisodeUrl) {
+          const nextId = extractOkRuVideoId(nextEpisodeUrl);
+          if (nextId && !streamMemoryCache.has(nextId)) {
+            void fetchAndCacheStream(nextId, controller.signal).catch(() => undefined);
+          }
+        }
       } catch (err) {
         if (controller.signal.aborted) return;
         setStreamState({
@@ -133,7 +163,7 @@ export const useSeriesStream = (episodeUrl: string) => {
     void loadStream();
 
     return () => controller.abort();
-  }, [episodeUrl, videoId, retryToken]);
+  }, [episodeUrl, nextEpisodeUrl, videoId, retryToken]);
 
   // Escucha cambios en la red (Wi-Fi -> 3G/4G, ahorro de datos) cuando el navegador lo soporta.
   useEffect(() => {
@@ -176,9 +206,12 @@ export const useSeriesStream = (episodeUrl: string) => {
   }, [autoQualityName, episodeUrl, qualityMode, streamState]);
 
   const retry = useCallback(() => {
+    if (videoId) {
+      streamMemoryCache.delete(videoId);
+    }
     setStreamState(null);
     setRetryToken((prev) => prev + 1);
-  }, []);
+  }, [videoId]);
 
   if (!videoId) {
     return {

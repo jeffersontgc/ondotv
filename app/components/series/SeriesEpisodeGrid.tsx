@@ -4,6 +4,7 @@ import { Search, X } from "lucide-react";
 import { type ChangeEvent, useCallback, useMemo, useState } from "react";
 
 import { SeriesEpisodeCard } from "@/app/components/series/SeriesEpisodeCard";
+import { DEFAULT_DEBOUNCE_MS, useDebounce } from "@/app/hooks/useDebounce";
 import type { Series } from "@/app/types/series";
 import { ICON_STROKE_WIDTH } from "@/app/utils/category-icons";
 import { buildEpisodeRanges, filterEpisodesByRangeAndQuery } from "@/app/utils/series";
@@ -17,12 +18,13 @@ export const SeriesEpisodeGrid = ({ series, lastWatchedChapter }: SeriesEpisodeG
   const ranges = useMemo(() => buildEpisodeRanges(series.episodes.length), [series.episodes.length]);
   const [selectedRangeIndex, setSelectedRangeIndex] = useState(0);
   const [searchQuery, setSearchQuery] = useState("");
+  const debouncedSearchQuery = useDebounce(searchQuery, DEFAULT_DEBOUNCE_MS);
 
   const activeRange = ranges[selectedRangeIndex] ?? null;
 
   const visibleEpisodes = useMemo(
-    () => filterEpisodesByRangeAndQuery(series.episodes, activeRange, searchQuery),
-    [series.episodes, activeRange, searchQuery],
+    () => filterEpisodesByRangeAndQuery(series.episodes, activeRange, debouncedSearchQuery),
+    [series.episodes, activeRange, debouncedSearchQuery],
   );
 
   const handleSearchChange = useCallback((e: ChangeEvent<HTMLInputElement>) => {
@@ -33,7 +35,7 @@ export const SeriesEpisodeGrid = ({ series, lastWatchedChapter }: SeriesEpisodeG
     setSearchQuery("");
   }, []);
 
-  const isSearching = searchQuery.trim().length > 0;
+  const isSearching = debouncedSearchQuery.trim().length > 0;
 
   return (
     <section id="episodios" aria-label={`Episodios de ${series.title}`} className="space-y-5">
@@ -59,7 +61,7 @@ export const SeriesEpisodeGrid = ({ series, lastWatchedChapter }: SeriesEpisodeG
             aria-label="Buscar capítulo"
             className="h-10 w-full rounded-xl border border-border bg-surface pr-9 pl-9 text-sm text-foreground placeholder:text-muted focus:border-primary focus:outline-none"
           />
-          {isSearching && (
+          {searchQuery.length > 0 && (
             <button
               type="button"
               onClick={handleClearSearch}

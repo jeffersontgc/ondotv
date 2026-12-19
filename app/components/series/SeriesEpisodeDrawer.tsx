@@ -5,6 +5,7 @@ import Image from "next/image";
 import Link from "next/link";
 import { type ChangeEvent, memo, useCallback, useMemo, useState } from "react";
 
+import { DEFAULT_DEBOUNCE_MS, useDebounce } from "@/app/hooks/useDebounce";
 import type { Series } from "@/app/types/series";
 import { ICON_STROKE_WIDTH } from "@/app/utils/category-icons";
 import {
@@ -27,11 +28,12 @@ export const SeriesEpisodeDrawer = memo(
     const initialRangeIndex = Math.max(0, Math.floor((currentChapter - 1) / EPISODES_PER_RANGE));
     const [selectedRangeIndex, setSelectedRangeIndex] = useState(initialRangeIndex);
     const [searchQuery, setSearchQuery] = useState("");
+    const debouncedSearchQuery = useDebounce(searchQuery, DEFAULT_DEBOUNCE_MS);
 
     const activeRange = ranges[selectedRangeIndex] ?? null;
     const visibleEpisodes = useMemo(
-      () => filterEpisodesByRangeAndQuery(series.episodes, activeRange, searchQuery),
-      [series.episodes, activeRange, searchQuery],
+      () => filterEpisodesByRangeAndQuery(series.episodes, activeRange, debouncedSearchQuery),
+      [series.episodes, activeRange, debouncedSearchQuery],
     );
 
     const handleSearchChange = useCallback((e: ChangeEvent<HTMLInputElement>) => {
@@ -42,7 +44,7 @@ export const SeriesEpisodeDrawer = memo(
       setSearchQuery("");
     }, []);
 
-    const isSearching = searchQuery.trim().length > 0;
+    const isSearching = debouncedSearchQuery.trim().length > 0;
 
     return (
       <div
@@ -112,7 +114,7 @@ export const SeriesEpisodeDrawer = memo(
                     aria-label="Buscar capítulo"
                     className="h-9 w-full rounded-full border border-white/15 bg-white/10 pr-8 pl-8 text-xs text-white placeholder:text-muted focus:border-white/50 focus:outline-none"
                   />
-                  {isSearching && (
+                  {searchQuery.length > 0 && (
                     <button
                       type="button"
                       onClick={handleClearSearch}
